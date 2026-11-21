@@ -118,6 +118,43 @@ def main():
         fig.tight_layout()
         fig.savefig(out / "planning.png", dpi=120)
 
+    # LeWM / H-JEPA / +IDM comparison, where those runs exist
+    models = [("LeWM", "", "eval_dataset_epoch_009.json"),
+              ("LeWM+IDM", "idm_", "eval_dataset_epoch_009.json"),
+              ("H-JEPA flat", "hjepa_", "eval_dataset_flat_epoch_009.json"),
+              ("H-JEPA hier", "hjepa_", "eval_dataset_hier_epoch_009.json"),
+              ("H-JEPA+IDM flat", "hjepa_idm_", "eval_dataset_flat_epoch_009.json"),
+              ("H-JEPA+IDM hier", "hjepa_idm_", "eval_dataset_hier_epoch_009.json")]
+    paths = {(name, m): runs / f"{prefix}{m}_s{args.seed}" / f for name, prefix, f in models for m in MODES}
+    if all(p.exists() for p in paths.values()):
+        fig, axes = plt.subplots(1, 3, figsize=(17, 4.5), gridspec_kw={"width_ratios": [2.2, 1, 1]})
+        x = np.arange(len(models))
+        for i, mode in enumerate(MODES):
+            r = np.array([json.loads(paths[(name, mode)].read_text())["success_rate"] for name, _, _ in models])
+            axes[0].bar(x + (i - 1) * 0.27, r, 0.27, yerr=1.96 * np.sqrt(r * (1 - r) / 100), capsize=3,
+                        color=COLORS[mode], label=mode)
+        axes[0].set_xticks(x, [name.replace(" ", "\n", 1) for name, _, _ in models])
+        axes[0].set_ylim(0, 1)
+        axes[0].set_title("planning success, same 100 dataset-goal tasks (95% CI)")
+        axes[0].legend(loc="upper left", ncol=3)
+        encoders = [("LeWM", "", ""), ("LeWM\n+IDM", "idm_", ""), ("H-JEPA\nL1", "hjepa_", ""),
+                    ("H-JEPA\nL2", "hjepa_", "l2_"), ("H-JEPA+IDM\nL1", "hjepa_idm_", ""),
+                    ("H-JEPA+IDM\nL2", "hjepa_idm_", "l2_")]
+        x = np.arange(len(encoders))
+        for i, mode in enumerate(MODES):
+            an = [json.loads((runs / f"{prefix}{mode}_s{args.seed}" / f"analysis_{tag}epoch_009.json").read_text())
+                  for _, prefix, tag in encoders]
+            axes[1].bar(x + (i - 1) * 0.27, [a["sensitivity"]["color_variance_share"] for a in an], 0.27,
+                        color=COLORS[mode], label=mode)
+            axes[2].bar(x + (i - 1) * 0.27, [max(a["probes"]["cube_xyz_r2_square"]["mean"], 0) for a in an], 0.27,
+                        color=COLORS[mode], label=mode)
+        for ax, title in zip(axes[1:], ("embedding variance from square color", "cube xyz probe R² (square on)")):
+            ax.set_xticks(x, [name for name, _, _ in encoders], fontsize=7)
+            ax.set_ylim(0, 1.05)
+            ax.set_title(title)
+        fig.tight_layout()
+        fig.savefig(out / "comparison.png", dpi=120)
+
     # What the inputs look like
     cfg = json.loads((runs / f"baseline_s{args.seed}" / "config.json").read_text())["train"]
     data = load_split(cfg["dataset"], REPO_ROOT / "Data" / "ogbench", "val")
