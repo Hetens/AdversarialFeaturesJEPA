@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adversarial Features JEPA</title>
+  <meta name="description" content="A 25-pixel square takes over a JEPA world model, and an inverse-dynamics loss prevents it.">
+  <style>
+    :root { --bg: #ffffff; --text: #191919; --muted: #555555; --accent: #f47230; --navy: #13233f; --line: #e4e4e4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0f1724; --text: #eef1f5; --muted: #a9b3c1; --accent: #f7894f; --navy: #c8d0dc; --line: #263244; }
+    }
+    body { margin: 0; background: var(--bg); color: var(--text);
+           font: 18px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+    main { max-width: 680px; margin: 0 auto; padding: 72px 16px; }
+    h1 { font-size: 2.4rem; line-height: 1.15; margin: 0 0 12px; color: var(--navy); }
+    .lede { font-size: 1.2rem; margin: 0 0 32px; }
+    .lede b { color: var(--accent); }
+    p { margin: 0 0 16px; }
+    .muted { color: var(--muted); }
+    a { color: var(--accent); }
+    footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 0.95rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Adversarial Features JEPA</h1>
+    <p class="lede">A 25-pixel square takes over a JEPA world model, and an <b>inverse-dynamics loss</b> prevents it.</p>
+    <p>A 5×5 px corner square with one color per episode takes 98% of a LeWM encoder's embedding variance, and
+       planning success falls from 45% to 6%. Adding an inverse-dynamics loss restores it to 60% (LeWM) and 59% (H-JEPA).</p>
+    <p class="muted">This page is a placeholder. The full write-up, figures and code walkthrough are coming in December 2026.</p>
+    <p><a href="https://github.com/Hetens/AdversarialFeaturesJEPA">Code on GitHub →</a></p>
+    <footer>Hetansh Shah, Henley Smith · University of Massachusetts Amherst</footer>
+  </main>
+</body>
+</html>
