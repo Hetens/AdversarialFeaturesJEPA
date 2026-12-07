@@ -125,14 +125,14 @@ class HJEPA(nn.Module):
         z1c, a1c = z1[:, r : r + H + 1], a1[:, r : r + H + 1]  # (B, 4, D)
         pred1 = m1.predict(z1c[:, :H], a1c[:, :H])
         pred_loss = (pred1 - z1c[:, 1:]).pow(2).mean()
-        sigreg_loss = m1.sigreg(z1c.transpose(0, 1))
+        sigreg_loss = m1._sigreg(z1c)
 
         # Level 2: every s-th level-1 state, macro-actions pooled from the s actions between them
         z2 = self.encode2(z1[:, ::s])                                   # (B, 4, D)
         macro = self.macro_encoder(a1[:, : H * s].reshape(B, H, s, D))  # (B, 3, macro_dim)
         pred2 = self.predict2(z2[:, :H], macro)
         pred_loss2 = (pred2 - z2[:, 1:]).pow(2).mean()
-        sigreg_loss2 = m1.sigreg(z2.transpose(0, 1))
+        sigreg_loss2 = m1._sigreg(z2)
 
         loss = pred_loss + m1.sigreg_weight * sigreg_loss + pred_loss2 + self.sigreg_weight2 * sigreg_loss2
         out = {"pred_loss": pred_loss, "sigreg_loss": sigreg_loss,

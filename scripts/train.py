@@ -153,7 +153,8 @@ def main():
     device = pick_device(args.device)
     hjepa = args.model == "hjepa"
     idm = args.idm_weight > 0 or args.idm_weight2 > 0
-    run_name = args.run_name or f"{'hjepa_' if hjepa else ''}{'idm_' if idm else ''}{args.square_mode}_s{args.seed}"
+    flat = args.sigreg_flatten_temporal
+    run_name = args.run_name or f"{'hjepa_' if hjepa else ''}{'idm_' if idm else ''}{'sigflat_' if flat else ''}{args.square_mode}_s{args.seed}"
     run_dir = Path(args.runs_dir) / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 

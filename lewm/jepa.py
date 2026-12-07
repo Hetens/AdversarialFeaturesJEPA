@@ -42,6 +42,10 @@ DEFAULT_CONFIG = dict(
     sigreg_weight=0.09,
     sigreg_knots=17,
     sigreg_num_proj=1024,
+    # Balestriero fix: apply SIGReg on the flattened (N*T, D) tensor instead of
+    # per-timestep (T, B, D). Prevents temporal collapse by enforcing diversity
+    # across time, not just within each timestep.
+    sigreg_flatten_temporal=False,
     # Inverse dynamics (H-JEPA paper, Eq. 8; weight 100 on DROID). 0 disables it.
     idm_weight=0.0,
     idm_hidden=512,
@@ -59,6 +63,7 @@ class JEPA(nn.Module):
         history_size: int = 3,
         num_preds: int = 1,
         sigreg_weight: float = 0.09,
+        sigreg_flatten_temporal: bool = False,
         idm: IDMHead | None = None,
         idm_weight: float = 0.0,
     ):
@@ -71,8 +76,16 @@ class JEPA(nn.Module):
         self.history_size = history_size
         self.num_preds = num_preds
         self.sigreg_weight = sigreg_weight
+        self.sigreg_flatten_temporal = sigreg_flatten_temporal
         self.idm = idm
         self.idm_weight = idm_weight
+
+    def _sigreg(self, emb: torch.Tensor) -> torch.Tensor:
+        """emb: (B, T, D). Applies SIGReg either flattened across time or per-timestep."""
+        if self.sigreg_flatten_temporal:
+            B, T, D = emb.shape
+            return self.sigreg(emb.reshape(B * T, D))
+        return self.sigreg(emb.transpose(0, 1))  # (T, B, D)
 
     def idm_loss(self, emb: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
         """emb (B, T, D), actions (B, T, frameskip * A) normalized; action t links emb t -> t + 1.
@@ -103,7 +116,7 @@ class JEPA(nn.Module):
         target = emb[:, self.num_preds:]                 # (B, H, D)
 
         pred_loss = (pred - target).pow(2).mean()
-        sigreg_loss = self.sigreg(emb.transpose(0, 1))   # SIGReg wants (T, B, D)
+        sigreg_loss = self._sigreg(emb)
         loss = pred_loss + self.sigreg_weight * sigreg_loss
         out = {"pred_loss": pred_loss, "sigreg_loss": sigreg_loss}
         if self.idm is not None:
@@ -184,6 +197,7 @@ def build_lewm(config: dict | None = None) -> JEPA:
         history_size=cfg["history_size"],
         num_preds=cfg["num_preds"],
         sigreg_weight=cfg["sigreg_weight"],
+        sigreg_flatten_temporal=cfg["sigreg_flatten_temporal"],
         idm=IDMHead(D, cfg["idm_hidden"], cfg["frameskip"] * cfg["action_dim"]) if cfg["idm_weight"] > 0 else None,
         idm_weight=cfg["idm_weight"],
     )
