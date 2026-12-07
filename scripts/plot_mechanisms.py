@@ -67,7 +67,8 @@ def plot_layers(models: list[tuple[str, dict]]) -> plt.Figure:
             top.plot(x, lay["action_rgb_r2_cls"], color=ACTION_SQUARE, marker="o", ms=4,
                      label="action square, from CLS")
         top.set_title(title, fontsize=12.5, loc="center")
-        top.set_ylim(-0.05, 1.05)
+        top.set_ylim(-0.15, 1.05)
+        top.axhline(0, color="#999999", linewidth=0.8)
         blocks = x[1:]
         bottom.plot(blocks, lay["attn_cls_to_square_mean_head"], color=SQUARE, marker="o", ms=4)
         if "attn_cls_to_action_square_mean_head" in lay:
@@ -77,7 +78,7 @@ def plot_layers(models: list[tuple[str, dict]]) -> plt.Figure:
         bottom.set_xticks([0, 4, 8, 12])
     axes[0, 0].set_ylabel("probe R² (held-out episodes)")
     axes[1, 0].set_ylabel("CLS attention\nto the square's patch")
-    axes[1, 0].text(12, models[0][1]["layers"]["attn_uniform"], "uniform", fontsize=10, color=TEXT_MUTED,
+    axes[1, -1].text(12, models[0][1]["layers"]["attn_uniform"], "uniform", fontsize=10, color=TEXT_MUTED,
                     ha="right", va="bottom")
     handles, labels = [], []
     for ax in axes[0]:  # union of legend entries, in order
