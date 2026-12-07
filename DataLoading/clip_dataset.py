@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
-SQUARE_MODES = ("baseline", "episode", "frame")
+SQUARE_MODES = ("baseline", "episode", "frame", "episode_action")
 IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)  # (1, 3, 1, 1)
 IMAGENET_STD = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)  # (1, 3, 1, 1)
 
@@ -43,6 +43,8 @@ def square_colors(dataset: dict, mode: str, seed: int = 0) -> np.ndarray | None:
 
     ``episode``: one random color per episode (the predictable slow feature).
     ``frame``: an independent random color every frame (the matched control).
+    ``episode_action``: the episode color, like ``episode``; the second square that
+    shows the actions comes from ``action_colors``.
     """
     if mode not in SQUARE_MODES:
         raise ValueError(f"square mode must be one of {SQUARE_MODES}, got {mode!r}")
@@ -50,10 +52,31 @@ def square_colors(dataset: dict, mode: str, seed: int = 0) -> np.ndarray | None:
         return None
     rng = np.random.default_rng(seed)
     episodes = episode_ids(dataset)
-    if mode == "episode":
+    if mode in ("episode", "episode_action"):
         # (E, 3) table indexed by each frame's episode -> (N, 3)
         return rng.integers(0, 256, size=(episodes[-1] + 1, 3), dtype=np.uint8)[episodes]
     return rng.integers(0, 256, size=(len(episodes), 3), dtype=np.uint8)
+
+
+def action_colors(dataset: dict, window: int = 5) -> np.ndarray:
+    """Per-frame RGB of the action square, shape (N, 3) uint8.
+
+    Frame k shows the mean of the ``window`` raw actions that led into it,
+    a[k - window], ..., a[k - 1], counting only actions from the same episode. The
+    xyz part of that mean, in [-1, 1], becomes RGB: -1 -> 0, 0 -> 128, +1 -> 255.
+    With window = frameskip, the square on model frame t + 1 shows the mean of the
+    action block that moved the scene from frame t to t + 1, so an inverse-dynamics
+    head can read most of that block off the square instead of off the robot.
+    """
+    xyz = np.clip(np.asarray(dataset["actions"], dtype=np.float64)[:, :3], -1, 1)  # (N, 3)
+    episodes = episode_ids(dataset)                                                   # (N,)
+    first = np.searchsorted(episodes, episodes)              # index of each frame's episode start
+    k = np.arange(len(episodes))
+    lo = np.maximum(first, k - window)                       # oldest action still in the window
+    csum = np.concatenate([np.zeros((1, 3)), np.cumsum(xyz, axis=0)])  # csum[k] = sum of a[0..k-1]
+    count = (k - lo)[:, None]
+    mean = np.where(count > 0, (csum[k] - csum[lo]) / np.maximum(count, 1), 0.0)  # (N, 3)
+    return np.round(127.5 + 127.5 * mean).astype(np.uint8)
 
 
 def action_stats(dataset: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -68,6 +91,12 @@ def stamp_square(frames: np.ndarray, colors: np.ndarray, size: int = 5) -> np.nd
     frames: (T, H, W, 3) uint8, colors: (T, 3) uint8.
     """
     frames[:, :size, :size, :] = colors[:, None, None, :]  # (T, 3) -> (T, 1, 1, 3)
+    return frames
+
+
+def stamp_action_square(frames: np.ndarray, colors: np.ndarray, size: int = 5) -> np.ndarray:
+    """Same as stamp_square, in the top-right corner (the action square)."""
+    frames[:, :size, -size:, :] = colors[:, None, None, :]
     return frames
 
 
@@ -111,6 +140,8 @@ class ClipDataset(Dataset):
         self.square_size = square_size
         self.img_size = img_size
         self.colors = square_colors(dataset, square_mode, seed)  # (N, 3) uint8 or None
+        # (N, 3) uint8 or None: the second square, showing the last frameskip actions
+        self.action_colors = action_colors(dataset, frameskip) if square_mode == "episode_action" else None
 
         # Raw steps one clip consumes: frames at start, start+fs, ..., start+(T-1)*fs,
         # plus the fs actions after the last of them, i.e. start .. start+T*fs-1.
@@ -136,6 +167,8 @@ class ClipDataset(Dataset):
         frames = self.observations[frame_idx]  # (T, H, W, 3) uint8
         if self.colors is not None:
             stamp_square(frames, self.colors[frame_idx], self.square_size)
+        if self.action_colors is not None:
+            stamp_action_square(frames, self.action_colors[frame_idx], self.square_size)
         pixels = preprocess_frames(frames, self.img_size)  # (T, 3, H, W) or (T, 3, S, S)
 
         # (span, A) -> (T, fs * A): row k holds the fs raw actions after kept frame k

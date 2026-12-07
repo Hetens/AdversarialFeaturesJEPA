@@ -18,7 +18,10 @@ Task sets:
 
 The corner square is applied to env frames exactly as in training: one color
 per eval episode (also on the goal frame) for ``episode``, a fresh color every
-frame for ``frame``, none for ``baseline``.
+frame for ``frame``, none for ``baseline``. ``episode_action`` adds the action square
+(top right): the mean xyz of the last ``frameskip`` actions that led into the frame.
+The start frame's square shows the dataset actions before it, then the planner's own
+executed actions; the goal frame shows the dataset actions that led into it.
 
 H-JEPA checkpoints (``--planner``):
   hier        top-down: level 2 plans ``horizon2`` macro-actions to the goal, its first
@@ -44,7 +47,9 @@ import torch
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from DataLoading.clip_dataset import episode_ids, preprocess_frames, stamp_square  # noqa: E402
+from DataLoading.clip_dataset import (  # noqa: E402
+    action_colors, episode_ids, preprocess_frames, stamp_action_square, stamp_square,
+)
 from lewm.hjepa import build_model  # noqa: E402
 from planning.cem import CEM  # noqa: E402
 from scripts.train import load_split  # noqa: E402
@@ -68,7 +73,7 @@ def parse_args():
     p.add_argument("--samples", type=int, default=300)
     p.add_argument("--topk", type=int, default=30)
     p.add_argument("--iters", type=int, default=30)
-    p.add_argument("--square-mode", choices=["baseline", "episode", "frame"], default=None,
+    p.add_argument("--square-mode", choices=["baseline", "episode", "frame", "episode_action"], default=None,
                    help="defaults to the mode the checkpoint was trained with")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="auto")
@@ -102,13 +107,17 @@ def near_task(rng: np.random.Generator, bounds: np.ndarray) -> dict:
 class DatasetTasks:
     """Start/goal pairs from the val split, ``offset`` env steps apart in one trajectory."""
 
-    def __init__(self, env, dataset: str, data_dir: Path, offset: int):
+    def __init__(self, env, dataset: str, data_dir: Path, offset: int, frameskip: int):
         self.u = env.unwrapped
         data = load_split(dataset, data_dir, "val")
+        self.actions = data["actions"]                       # (N, A)
+        self.action_sq = action_colors(data, frameskip)      # (N, 3) uint8, for episode_action models
+        self.frameskip = frameskip
         raw = np.load(data_dir / f"{dataset}-val.npz")
         self.obs = data["observations"]                      # (N, H, W, 3) uint8
         self.qpos, self.qvel = raw["qpos"], raw["qvel"]      # (N, 21), (N, 20)
         episodes = episode_ids(data)
+        self.first = np.searchsorted(episodes, episodes)     # (N,) index of each frame's episode start
         starts = np.arange(len(episodes) - offset)
         self.starts = starts[episodes[starts] == episodes[starts + offset]]
         self.offset = offset
@@ -123,33 +132,55 @@ class DatasetTasks:
         return (self.u._data.joint("object_joint_0").qpos[:3].copy(),
                 self.u._data.site_xpos[self.u._pinch_site_id].copy())
 
-    def reset(self, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, tuple]:
+    def reset(self, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, tuple, int]:
         """Put the sim at a sampled start that is not already a success;
-        return (start frame, goal frame, goal positions)."""
+        return (start frame, goal frame, goal positions, start index t)."""
         while True:
             t = int(rng.choice(self.starts))
             self._set(t + self.offset)
             goal_pos = self.positions()
             self._set(t)
             if any(np.linalg.norm(a - b) > SUCCESS_DIST for a, b in zip(self.positions(), goal_pos)):
-                return self.u.get_pixel_observation(), np.array(self.obs[t + self.offset]), goal_pos
+                return self.u.get_pixel_observation(), np.array(self.obs[t + self.offset]), goal_pos, t
+
+    def actions_before(self, t: int) -> np.ndarray:
+        """The (<= frameskip, A) dataset actions that led into frame t, within its episode."""
+        return self.actions[max(self.first[t], t - self.frameskip) : t]
 
 
 class SquareTagger:
     """Stamps env frames the same way ClipDataset stamps training frames."""
 
-    def __init__(self, mode: str, size: int, rng: np.random.Generator):
-        self.mode, self.size, self.rng = mode, size, rng
+    def __init__(self, mode: str, size: int, rng: np.random.Generator, frameskip: int = 5):
+        self.mode, self.size, self.rng, self.frameskip = mode, size, rng, frameskip
         self.episode_color = None
+        self.recent_actions = []  # raw actions that led into the current frame (episode_action)
 
-    def new_episode(self):
+    def new_episode(self, actions_before: np.ndarray | None = None):
         self.episode_color = self.rng.integers(0, 256, size=3, dtype=np.uint8)
+        self.recent_actions = [] if actions_before is None else list(actions_before)
 
-    def __call__(self, frame: np.ndarray) -> np.ndarray:
+    def observe(self, action: np.ndarray):
+        """Record an executed raw action (A,), for the action square of the next frame."""
+        self.recent_actions = (self.recent_actions + [action])[-self.frameskip:]
+
+    def current_action_color(self) -> np.ndarray:
+        """(3,) uint8, the same mapping as clip_dataset.action_colors."""
+        if not self.recent_actions:
+            return np.full(3, 128, dtype=np.uint8)
+        xyz = np.clip(np.asarray(self.recent_actions, dtype=np.float64)[:, :3], -1, 1).mean(0)
+        return np.round(127.5 + 127.5 * xyz).astype(np.uint8)
+
+    def __call__(self, frame: np.ndarray, action_color: np.ndarray | None = None) -> np.ndarray:
+        """Stamp one (H, W, 3) frame; ``action_color`` overrides the action square (for goal frames)."""
         if self.mode == "baseline":
             return frame
-        color = self.episode_color if self.mode == "episode" else self.rng.integers(0, 256, size=3, dtype=np.uint8)
-        return stamp_square(frame[None].copy(), color[None], self.size)[0]
+        color = self.episode_color if self.mode != "frame" else self.rng.integers(0, 256, size=3, dtype=np.uint8)
+        frame = stamp_square(frame[None].copy(), color[None], self.size)
+        if self.mode == "episode_action":
+            sq = self.current_action_color() if action_color is None else action_color
+            stamp_action_square(frame, sq[None], self.size)
+        return frame[0]
 
 
 def main():
@@ -175,7 +206,7 @@ def main():
     std = torch.tensor(np.tile(run_config["action_std"], frameskip), dtype=torch.float32, device=device)
     square_mode = args.square_mode or train_cfg["square_mode"]
     # Own generator, so every square mode sees the same sequence of tasks.
-    tagger = SquareTagger(square_mode, train_cfg["square_size"], np.random.default_rng(args.seed + 1))
+    tagger = SquareTagger(square_mode, train_cfg["square_size"], np.random.default_rng(args.seed + 1), frameskip)
 
     env = ogbench.make_env_and_datasets(train_cfg["dataset"], env_only=True)
     bounds = env.unwrapped._target_sampling_bounds
@@ -183,10 +214,10 @@ def main():
     # Macro-actions are layer-normalized inside the model, so a wider box than raw actions.
     top_planner = CEM(num_samples=args.samples, topk=args.topk, iters=args.iters, low=-3.0, high=3.0)
     if args.tasks == "dataset":
-        dataset_tasks = DatasetTasks(env, train_cfg["dataset"], Path(args.data_dir), args.goal_offset)
+        dataset_tasks = DatasetTasks(env, train_cfg["dataset"], Path(args.data_dir), args.goal_offset, frameskip)
 
-    def embed(frame: np.ndarray) -> torch.Tensor:
-        pixels = preprocess_frames(tagger(frame)[None], cfg["img_size"])  # (1, 3, H, W)
+    def embed(frame: np.ndarray, action_color: np.ndarray | None = None) -> torch.Tensor:
+        pixels = preprocess_frames(tagger(frame, action_color)[None], cfg["img_size"])  # (1, 3, H, W)
         return lewm.encode(pixels[None].to(device))                       # (1, 1, D) level 1
 
     def plan_actions(emb: torch.Tensor, goal_emb: torch.Tensor) -> torch.Tensor:
@@ -216,13 +247,16 @@ def main():
             options = dict(task_info=near_task(rng, bounds))
             name = "near"
         ob, info = env.reset(seed=int(rng.integers(1 << 31)), options=options)
+        goal_action_color, actions_before = None, None
         if args.tasks == "dataset":
             name = "dataset"
-            ob, goal_frame, goal_pos = dataset_tasks.reset(rng)
+            ob, goal_frame, goal_pos, t = dataset_tasks.reset(rng)
             info = {"goal": goal_frame}
             start_dists = [float(np.linalg.norm(a - b)) for a, b in zip(dataset_tasks.positions(), goal_pos)]
-        tagger.new_episode()
-        goal_emb = embed(info["goal"])
+            goal_action_color = dataset_tasks.action_sq[t + args.goal_offset]
+            actions_before = dataset_tasks.actions_before(t)
+        tagger.new_episode(actions_before)
+        goal_emb = embed(info["goal"], goal_action_color)
 
         def dataset_success() -> bool:
             return all(np.linalg.norm(a - b) <= SUCCESS_DIST for a, b in zip(dataset_tasks.positions(), goal_pos))
@@ -233,6 +267,7 @@ def main():
             raw_actions = plan[: args.receding].reshape(-1, action_dim).cpu().numpy()  # (receding * fs, A)
             for action in raw_actions:
                 ob, _, terminated, truncated, info = env.step(action)
+                tagger.observe(action)
                 steps += 1
                 success = success or (dataset_success() if args.tasks == "dataset" else bool(info["success"]))
                 if success or terminated or truncated or steps >= args.max_steps:

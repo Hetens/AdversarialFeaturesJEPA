@@ -6,8 +6,12 @@
     python scripts/train.py --model hjepa --square-mode episode --run-name hjepa_episode_s0
     python scripts/train.py --idm-weight 100 --square-mode episode                         # runs/idm_episode_s0
     python scripts/train.py --model hjepa --idm-weight 100 --idm-weight2 50 --square-mode episode
+    python scripts/train.py --idm-weight 100 --square-mode episode_action   # can an action square break IDM?
+    python scripts/train.py --square-mode episode --run-name dense_episode_s0 --epoch-budget 1 \
+        --save-steps 0,50,100,200,500,1000,2000,4000          # watch the takeover inside epoch 1
 
-Writes runs/<run-name>/{config.json, metrics.jsonl, last.pt, epoch_XXX.pt}.
+Writes runs/<run-name>/{config.json, metrics.jsonl, last.pt, epoch_XXX.pt}, plus
+step_XXXXXX.pt at every --save-steps step.
 last.pt holds optimizer and scheduler state too; rerunning the same command
 resumes from it (so preempted Slurm jobs can simply be requeued).
 
@@ -35,7 +39,7 @@ from torch.utils.data import DataLoader
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from DataLoading.clip_dataset import ClipDataset, action_stats  # noqa: E402
+from DataLoading.clip_dataset import SQUARE_MODES, ClipDataset, action_stats  # noqa: E402
 from lewm.hjepa import HJEPA_CONFIG, build_model  # noqa: E402
 from lewm.jepa import DEFAULT_CONFIG  # noqa: E402
 
@@ -47,7 +51,7 @@ def parse_args():
     p.add_argument("--data-dir", default=str(REPO_ROOT / "Data" / "ogbench"))
     p.add_argument("--run-name", default=None, help="defaults to <square-mode>_s<seed>")
     p.add_argument("--runs-dir", default=str(REPO_ROOT / "runs"))
-    p.add_argument("--square-mode", choices=["baseline", "episode", "frame"], default="baseline")
+    p.add_argument("--square-mode", choices=SQUARE_MODES, default="baseline")
     p.add_argument("--square-size", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--epochs", type=int, default=10)
@@ -62,6 +66,10 @@ def parse_args():
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--max-steps-per-epoch", type=int, default=None, help="cap for quick smoke tests")
     p.add_argument("--max-val-batches", type=int, default=None)
+    p.add_argument("--save-steps", default="", help="comma-separated global steps to snapshot, e.g. 0,100,1000")
+    p.add_argument("--epoch-budget", type=int, default=None,
+                   help="train at most this many epochs in this call, then exit (the LR schedule still "
+                        "spans --epochs; rerun to resume). Splits long runs into short Slurm jobs.")
     # Any model config key can be overridden, e.g. --img-size 224 --patch-size 14
     for key, value in HJEPA_CONFIG.items():
         if key != "model":
@@ -232,8 +240,19 @@ def main():
         step, start_epoch = state["step"], state["epoch"] + 1
         print(f"resumed from {last_path} at epoch {start_epoch}, step {step}")
 
+    save_steps = {int(s) for s in args.save_steps.split(",") if s}
+
+    def snapshot():
+        """Model weights only, for analysing how the representation changes during training."""
+        if step in save_steps:
+            torch.save({"model": model.state_dict(), "config": run_config, "epoch": epoch, "step": step},
+                       run_dir / f"step_{step:06d}.pt")
+
     model.train()
-    for epoch in range(start_epoch, args.epochs):
+    epoch = start_epoch
+    snapshot()  # step 0 = the initialization, when 0 is in --save-steps and the run starts fresh
+    last_epoch = args.epochs if args.epoch_budget is None else min(args.epochs, start_epoch + args.epoch_budget)
+    for epoch in range(start_epoch, last_epoch):
         t0 = time.time()
         for i, batch in enumerate(train_loader):
             if i >= steps_per_epoch:
@@ -247,6 +266,7 @@ def main():
             optimizer.step()
             scheduler.step()
             step += 1
+            snapshot()
 
             if step % args.log_every == 0 or step == 1:
                 record = {"step": step, "epoch": epoch, "lr": scheduler.get_last_lr()[0],

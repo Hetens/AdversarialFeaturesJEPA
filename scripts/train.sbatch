@@ -1,5 +1,5 @@
 #!/bin/bash
-# LeWM training on Unity: one array task per square mode (0 baseline, 1 episode, 2 frame).
+# LeWM training on Unity: one array task per square mode (0 baseline, 1 episode, 2 frame, 3 episode_action).
 #
 #   mkdir -p runs/slurm && sbatch scripts/train.sbatch                  # all three, seed 0
 #   SEED=1 sbatch scripts/train.sbatch                                  # another seed
@@ -8,6 +8,8 @@
 #   PREFIX=hjepa_ sbatch --job-name=hjepa --time=12:00:00 scripts/train.sbatch --model hjepa   # runs/hjepa_<mode>_s0
 #   PREFIX=idm_ sbatch --job-name=idm scripts/train.sbatch --idm-weight 100                    # runs/idm_<mode>_s0
 #   PREFIX=hjepa_idm_ sbatch --job-name=hjepa-idm --time=12:00:00 scripts/train.sbatch --model hjepa --idm-weight 100 --idm-weight2 50
+#   PREFIX=dense_ sbatch --array=1 --time=1:00:00 scripts/train.sbatch --epoch-budget 1 --save-steps 0,50,500   # epoch 1 with snapshots
+#   sbatch --array=3 --time=2:00:00 scripts/train.sbatch --epoch-budget 3   # 3 epochs per job; chain with --dependency
 #
 # Extra arguments are passed through to scripts/train.py. Jobs on gpu-preempt can be
 # preempted; --requeue restarts them and train.py resumes from runs/<run>/last.pt.
@@ -27,7 +29,7 @@
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 
-MODES=(baseline episode frame)
+MODES=(baseline episode frame episode_action)
 MODE=${MODES[$SLURM_ARRAY_TASK_ID]}
 SEED=${SEED:-0}
 

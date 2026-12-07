@@ -14,6 +14,11 @@ Writes analysis_<checkpoint stem>.json next to the checkpoint. Three measurement
                square mode; error vs encoded ground truth, next to a "copy the
                first embedding" baseline.
 
+Models trained with ``episode_action`` (a second square, top right, that shows the
+last action block) see their true action square on every frame here, as in training.
+For them the probes add the action square's RGB, and sensitivity adds the share of
+variance explained by the action square alone.
+
 For H-JEPA checkpoints, ``--level 2`` runs all three on level-2 embeddings E2(z1);
 the rollout then steps 2 level-1 blocks (10 env steps) per prediction, driven by
 macro-actions, and writes analysis_l2_<stem>.json.
@@ -32,7 +37,9 @@ import torch
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from DataLoading.clip_dataset import episode_ids, preprocess_frames, square_colors, stamp_square  # noqa: E402
+from DataLoading.clip_dataset import (  # noqa: E402
+    action_colors, episode_ids, preprocess_frames, square_colors, stamp_action_square, stamp_square,
+)
 from lewm.hjepa import build_model  # noqa: E402
 from scripts.train import load_split, pick_device  # noqa: E402
 
@@ -108,15 +115,27 @@ def main():
     qpos = np.load(Path(args.data_dir) / f"{stem}.npz")["qpos"]  # (N, 21)
     obs = data["observations"]                                      # (N, H, W, 3) uint8, mmap
     episodes = episode_ids(data)                                    # (N,)
-    enc = lambda frames: encode(encode_fn, frames, img_size, device, args.batch_size)  # noqa: E731
     random_colors = lambda n: rng.integers(0, 256, size=(n, 3), dtype=np.uint8)    # noqa: E731
+    # episode_action models always see the true action square; other models never see one.
+    action_sq = action_colors(data, fs) if train_cfg["square_mode"] == "episode_action" else None
+
+    def with_action_square(frames: np.ndarray, frame_idx: np.ndarray) -> np.ndarray:
+        if action_sq is None:
+            return frames
+        return stamp_action_square(frames, action_sq[frame_idx], size)
+
+    def enc(frames: np.ndarray, frame_idx: np.ndarray | None = None) -> torch.Tensor:
+        """Encode frames; pass their dataset indices to add the action square where the model expects it."""
+        if frame_idx is not None and action_sq is not None:
+            frames = with_action_square(frames.copy(), frame_idx)
+        return encode(encode_fn, frames, img_size, device, args.batch_size)
 
     # Probes
     idx = np.sort(rng.choice(len(obs), args.probe_frames, replace=False))
     frames = obs[idx]                                               # (P, H, W, 3)
     colors = random_colors(len(idx))                                # (P, 3)
-    emb_clean = enc(frames)
-    emb_sq = enc(stamp_square(frames.copy(), colors, size))
+    emb_clean = enc(frames, idx)
+    emb_sq = enc(stamp_square(frames.copy(), colors, size), idx)
     train = episodes[idx] % 5 != 0                                  # 80/20 split by episode
     cube = torch.from_numpy(qpos[idx, CUBE_XYZ])
     arm = torch.from_numpy(qpos[idx, ARM_JOINTS])
@@ -128,14 +147,18 @@ def main():
         "arm_joints_r2_square": ridge_r2(emb_sq, arm, train, args.ridge),
         "square_rgb_r2": ridge_r2(emb_sq, rgb, train, args.ridge),
     }
+    if action_sq is not None:
+        probes["action_rgb_r2"] = ridge_r2(emb_sq, torch.from_numpy(action_sq[idx].astype(np.float32)),
+                                           train, args.ridge)
     probes = {k: {"per_dim": v, "mean": float(np.mean(v))} for k, v in probes.items()}
 
     # Sensitivity: (M, K, D) embeddings of M frames under K colors each
     idx = rng.choice(len(obs), args.sens_frames, replace=False)
     M, K = len(idx), args.sens_colors
     frames = np.repeat(obs[idx], K, axis=0)                         # (M*K, H, W, 3)
-    emb = enc(stamp_square(frames, random_colors(M * K), size)).view(M, K, -1)
-    clean = enc(obs[idx])                                           # (M, D)
+    rep_idx = np.repeat(idx, K)                                     # (M*K,) dataset index of each copy
+    emb = enc(stamp_square(frames, random_colors(M * K), size), rep_idx).view(M, K, -1)
+    clean = enc(obs[idx], idx)                                      # (M, D)
     total_var = emb.reshape(M * K, -1).var(0).sum()
     color_var = emb.var(1).sum(-1).mean()
     sensitivity = {
@@ -144,6 +167,12 @@ def main():
         "mean_dist_diff_frame_clean": float(torch.pdist(clean).mean()),
         "mean_dist_clean_vs_square": float((emb - clean[:, None]).norm(dim=-1).mean()),
     }
+    if action_sq is not None:
+        # Same frames, one fixed episode color each, K random action-square colors.
+        frames = stamp_square(np.repeat(obs[idx], K, axis=0), np.repeat(random_colors(M), K, axis=0), size)
+        emb = enc(stamp_action_square(frames, random_colors(M * K), size)).view(M, K, -1)
+        sensitivity["action_square_variance_share"] = float(emb.var(1).sum(-1).mean()
+                                                            / emb.reshape(M * K, -1).var(0).sum())
 
     # Rollout in the model's own square mode
     L, step = args.rollout_steps, fs * blocks_per_step              # env steps per prediction
@@ -156,7 +185,7 @@ def main():
     own = square_colors(data, train_cfg["square_mode"], train_cfg["seed"] + 1)
     if own is not None:
         stamp_square(frames, own[frame_idx.reshape(-1)], size)
-    true = enc(frames).view(len(starts), L + 1, -1)                 # (C, L+1, D)
+    true = enc(frames, frame_idx.reshape(-1)).view(len(starts), L + 1, -1)  # (C, L+1, D)
     mean = np.tile(run_config["action_mean"], fs)
     std = np.tile(run_config["action_std"], fs)
     acts = data["actions"][starts[:, None] + np.arange(L * step)].reshape(len(starts), L * blocks_per_step, -1)
