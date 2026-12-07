@@ -57,12 +57,15 @@ def load_run(run_dir: Path) -> dict[str, list]:
 
 
 def load_loss(run_dir: Path) -> tuple[list[int], list[float]]:
-    steps, loss = [], []
+    """Training prediction loss by step. A preempted run restarts and appends to metrics.jsonl,
+    so a step can appear twice; the last record wins."""
+    by_step = {}
     for line in (run_dir / "metrics.jsonl").read_text().splitlines():
         r = json.loads(line)
         if "train/pred_loss" in r:
-            steps.append(r["step"]), loss.append(r["train/pred_loss"])
-    return steps, loss
+            by_step[r["step"]] = r["train/pred_loss"]
+    steps = sorted(by_step)
+    return steps, [by_step[s] for s in steps]
 
 
 def main():

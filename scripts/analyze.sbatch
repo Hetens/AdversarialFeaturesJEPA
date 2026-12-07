@@ -34,6 +34,9 @@ STEPS=${STEPS:-analyze mech}
 
 export PATH="$HOME/.local/bin:$PATH" PYTHONUNBUFFERED=1
 export UV_CACHE_DIR="$SLURM_SUBMIT_DIR/.uv-cache" UV_LINK_MODE=copy
+# Headless MuJoCo rendering for eval.py: EGL fails without a display on some nodes, OSMesa
+# (software) works everywhere and matches the laptop's frames to within 0.1/255 on average.
+export MUJOCO_GL=${MUJOCO_GL:-osmesa} PYOPENGL_PLATFORM=${PYOPENGL_PLATFORM:-osmesa}
 
 echo "job $SLURM_JOB_ID task $SLURM_ARRAY_TASK_ID on $(hostname): run=$RUN ckpts=$CKPTS steps=$STEPS"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
