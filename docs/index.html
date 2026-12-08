@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adversarial Features JEPA</title>
+  <meta name="description" content="A 25-pixel square takes over a JEPA world model, and an inverse-dynamics loss prevents it.">
+  <style>
+    :root {
+      --bg: #ffffff; --text: #191919; --muted: #555555;
+      --accent: #f47230; --navy: #13233f; --line: #e4e4e4;
+      --card: #f7f7f7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1724; --text: #eef1f5; --muted: #a9b3c1;
+        --accent: #f7894f; --navy: #c8d0dc; --line: #263244;
+        --card: #161f2e;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+           font: 18px/1.6 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+    main { max-width: 780px; margin: 0 auto; padding: 72px 20px 96px; }
+
+    /* Typography */
+    h1 { font-size: 2.5rem; line-height: 1.1; margin: 0 0 10px; color: var(--navy); }
+    h2 { font-size: 1.5rem; margin: 56px 0 14px; color: var(--navy); border-bottom: 2px solid var(--accent); padding-bottom: 6px; display: inline-block; }
+    h3 { font-size: 1.1rem; margin: 28px 0 8px; color: var(--navy); }
+    p  { margin: 0 0 16px; }
+    .lede { font-size: 1.2rem; margin: 0 0 8px; }
+    .lede b { color: var(--accent); }
+    .byline { color: var(--muted); font-size: 0.95rem; margin: 0 0 36px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Figures */
+    figure { margin: 28px 0; }
+    figure img { width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+    figcaption { font-size: 0.88rem; color: var(--muted); margin-top: 8px; line-height: 1.4; }
+
+    /* Cards */
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 20px 24px; margin: 20px 0; }
+
+    /* Result table */
+    .result-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin: 16px 0; }
+    .result-table th { text-align: left; padding: 8px 10px; border-bottom: 2px solid var(--line); color: var(--muted); font-weight: 600; }
+    .result-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+    .result-table tr:last-child td { border-bottom: none; }
+    .result-table .good { color: #2a9d4e; font-weight: 600; }
+    .result-table .bad  { color: #c0392b; font-weight: 600; }
+    .result-table .new  { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+
+    /* Architecture diagram */
+    .arch { display: flex; align-items: center; justify-content: center; margin: 24px 0; flex-wrap: nowrap; gap: 4px; overflow-x: auto; }
+    .arch-box { background: var(--card); border: 1.5px solid var(--line); border-radius: 6px;
+                padding: 10px 16px; font-size: 0.88rem; text-align: center; line-height: 1.3; min-width: 90px; }
+    .arch-box.highlight { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .arch-arrow { color: var(--muted); font-size: 1.2rem; padding: 0 2px; }
+
+    /* Key stat callouts */
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 24px 0; }
+    .stat { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+            padding: 18px 16px; text-align: center; }
+    .stat .num { font-size: 2rem; font-weight: 700; color: var(--accent); line-height: 1; }
+    .stat .label { font-size: 0.82rem; color: var(--muted); margin-top: 6px; line-height: 1.3; }
+
+    footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line);
+             font-size: 0.92rem; color: var(--muted); }
+
+    @media (max-width: 540px) {
+      h1 { font-size: 1.8rem; }
+      .stats { grid-template-columns: 1fr 1fr; }
+      .gif-grid { grid-template-columns: 1fr; }
+      .arch { font-size: 0.8rem; }
+    }
+  </style>
+</head>
+<body>
+<main>
+
+  <!-- Header -->
+  <h1>Adversarial Features JEPA</h1>
+  <p class="byline">Hetansh Shah, Henley Smith &nbsp;·&nbsp; University of Massachusetts Amherst</p>
+  <p class="lede">A <b>25-pixel corner square</b> monopolizes a JEPA world model's latent space,
+     collapsing planning performance from 45% to 6%. An <b>inverse-dynamics loss</b> fully recovers it.</p>
+  <p>JEPA world models predict future latent states rather than pixels, which makes them efficient and
+     plannable — but also exposes a blind spot: any feature that is easy to predict and highly
+     consistent over time will dominate the encoder's capacity, crowding out the physical state information
+     a planner actually needs. We demonstrate this with a controlled adversarial distractor and
+     study what mitigates it.</p>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="num">98%</div>
+      <div class="label">of LeWM's embedding variance explained by the square color alone</div>
+    </div>
+    <div class="stat">
+      <div class="num">45%→6%</div>
+      <div class="label">planning success drop from baseline to episode-square LeWM</div>
+    </div>
+    <div class="stat">
+      <div class="num">60%</div>
+      <div class="label">planning success recovered by LeWM + inverse-dynamics loss</div>
+    </div>
+  </div>
+
+  <p><a href="https://github.com/Hetens/AdversarialFeaturesJEPA">Code on GitHub →</a></p>
+
+  <!-- Background -->
+  <h2>Background</h2>
+  <h3>JEPA world models</h3>
+  <p>Joint Embedding Predictive Architectures (JEPAs) train an encoder and a predictor jointly:
+     given the current observation and an action, the predictor learns to anticipate the encoder's
+     next-step output directly in embedding space rather than in pixel space. This avoids
+     learning to model irrelevant visual details, and the resulting embeddings can be used
+     for model-predictive planning with CEM — rolling the predictor forward under candidate
+     action sequences and scoring by distance to a goal embedding.</p>
+
+  <div class="arch">
+    <div class="arch-box">Observation<br><small>64×64 px</small></div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Encoder<br><small>ViT-Tiny</small></div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Embedding<br><small>192-d</small></div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Predictor<br><small>+ action</small></div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">Next<br>embedding</div>
+    <div class="arch-arrow">→</div>
+    <div class="arch-box">CEM<br>planner</div>
+  </div>
+
+  <h3>The slow-feature problem</h3>
+  <p>Without a reconstruction loss, nothing forces the encoder to represent physically useful
+     information — only to make the predictor's job easy. If a feature is slow (nearly constant
+     within an episode) it is trivially predictable: just copy the previous embedding. The
+     predictor loss provides no gradient signal to ignore it, and the encoder learns to
+     <em>maximize</em> its variance share since doing so reduces prediction error.
+     SIGReg (Sketched Isotropic Gaussian Regularizer) is applied to prevent complete collapse,
+     but it enforces distributional diversity only within each time step, not across time.</p>
+
+  <!-- The Adversarial Square -->
+  <h2>The Adversarial Square</h2>
+  <p>We construct a minimal adversarial distractor: a 5×5 pixel square placed in the top-left
+     corner of every frame. We test three regimes:</p>
+  <ul>
+    <li><strong>Baseline</strong> — no square</li>
+    <li><strong>Episode</strong> — one random color per episode (slow feature: perfectly predictable)</li>
+    <li><strong>Frame</strong> — a new random color every frame (fast feature: unpredictable)</li>
+  </ul>
+
+  <figure>
+    <img src="figures/square_modes.png" alt="Training clips under each square mode">
+    <figcaption>One 4-frame training clip under each square mode. The episode square (middle row) holds
+      a fixed color throughout — making it the easiest feature to encode and predict, so the model
+      preferentially encodes it. The frame square (bottom row) changes every step and cannot be
+      predicted, so it does not collapse the model.</figcaption>
+  </figure>
+
+  <p>The episode square occupies only 0.6% of pixels but, because it is perfectly slow,
+     the encoder routes 98% of its embedding variance to represent the color.
+     The frame square, being unpredictable, produces no comparable collapse.</p>
+
+  <!-- Results -->
+  <h2>Results</h2>
+  <h3>Representation collapse</h3>
+  <p>We measure collapse through three lenses: how much embedding variance is explained by the
+     square color, how well cube position and arm joints can be linearly decoded from the embeddings,
+     and how accurately the predictor can roll out future states.</p>
+
+  <figure>
+    <img src="figures/probes.png" alt="Probe R², embedding variance, and rollout error">
+    <figcaption>Left: ridge-regression R² for cube position and arm joints on held-out episodes.
+      The episode square (red) drops cube-position R² from 0.99 to 0.28 — physical state
+      information is crowded out. Center: share of total embedding variance from square color.
+      Right: rollout error relative to a copy-first-frame baseline (log scale) — the episode
+      model's predictor error is as large as naively copying, meaning the predictor learned
+      nothing useful.</figcaption>
+  </figure>
+
+  <h3>Training dynamics</h3>
+  <figure>
+    <img src="figures/training_curves.png" alt="Training and validation loss curves">
+    <figcaption>Prediction loss (left) and SIGReg loss (center) during training. The episode model
+      (red) achieves the lowest training loss — collapse makes prediction easy. Validation prediction
+      loss (right) confirms this: lower loss does not mean better representations, it means the
+      model found a shortcut.</figcaption>
+  </figure>
+
+  <h3>Planning success</h3>
+  <figure>
+    <img src="figures/planning.png" alt="Planning success and mean distance to goal (LeWM)">
+    <figcaption>Planning success on 100 dataset-goal tasks (95% CI) for LeWM.
+      The episode square drops success from 45% to 6%. Mean end-distance to goal (right)
+      confirms the model is not moving the cube at all — it has no usable representation of
+      cube position.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="figures/comparison.png" alt="Planning success, variance, and probe R² across all models">
+    <figcaption>All models on the same 100 tasks. IDM fully restores planning performance for
+      both LeWM and H-JEPA. H-JEPA without IDM collapses more severely than LeWM — the
+      hierarchical level-2 representations inherit the collapse from level 1 and amplify it.
+      Planning through the level-2 goal (L2 cost) is weaker, suggesting the level-2 predictor
+      is the bottleneck.</figcaption>
+  </figure>
+
+  <!-- Balestriero -->
+  <h2>Investigating the Balestriero Fix</h2>
+  <blockquote class="twitter-tweet" data-dnt="true">
+    <p lang="en" dir="ltr">LeWM applied SIGReg per time-step, so nothing prevents temporal collapse.
+    If your data has such slow features, simply apply SIGReg on the (N*T, D) tensor.
+    We showed this solves your problem here: <a href="https://arxiv.org/abs/2609.23881">arxiv.org/abs/2609.23881</a>
+    <br><br>And <a href="https://twitter.com/vlad_is_ai">@vlad_is_ai</a> already spoked about JEPA+Slow features
+    4 years ago here <a href="https://arxiv.org/abs/2211.10831">arxiv.org/abs/2211.10831</a></p>
+    &mdash; Randall Balestriero (@randall_balestr)
+    <a href="https://twitter.com/randall_balestr/status/2105727036753138101">December 2026</a>
+  </blockquote>
+  <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
+  <p>We implemented this fix (<code>--sigreg-flatten-temporal true</code>) and compared it
+     against the inverse-dynamics loss on the episode-square setting.</p>
+
+  <table class="result-table">
+    <thead>
+      <tr>
+        <th>Model</th>
+        <th>Color var. share ↓</th>
+        <th>Cube R² (sq) ↑</th>
+        <th>Dataset plan% ↑</th>
+        <th>OGBench plan% ↑</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>LeWM episode</td>
+        <td class="bad">0.98</td>
+        <td class="bad">0.28</td>
+        <td class="bad">6%</td>
+        <td class="bad">~4%</td>
+      </tr>
+      <tr>
+        <td>LeWM + IDM</td>
+        <td class="good">0.00</td>
+        <td class="good">0.99</td>
+        <td class="good">60%</td>
+        <td class="good">~45%</td>
+      </tr>
+      <tr class="new">
+        <td>LeWM + sigflat</td>
+        <td>0.71</td>
+        <td>0.90</td>
+        <td>29%</td>
+        <td class="bad">0%</td>
+      </tr>
+      <tr class="new">
+        <td>LeWM + IDM + sigflat</td>
+        <td class="good">0.001</td>
+        <td class="good">0.99</td>
+        <td class="good">58%</td>
+        <td class="bad">0%</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="card">
+    <strong>Key finding.</strong> The flattened SIGReg fix partially reduces collapse
+    (color variance share 0.98→0.71) and substantially improves representation quality
+    (cube R² 0.28→0.90), but it fails to recover planning on the harder long-horizon
+    OGBench tasks. Combined with IDM it matches IDM alone on representations and
+    short-horizon tasks, but still gets 0% on OGBench.
+    <br><br>
+    We hypothesize that enforcing diversity <em>across</em> time steps competes with the
+    smooth temporal structure the predictor needs for long-horizon rollouts: the embedding
+    space is well-distributed but no longer sequentially coherent enough for 200-step planning.
+    The inverse-dynamics loss, by contrast, grounds the latent space in action-predictive
+    geometry without disrupting temporal continuity.
+  </div>
+
+  <!-- GIFs -->
+  <h2>Predicted vs. Ground Truth Rollouts (what the model imagines)</h2>
+  <figure>
+    <img src="figures/rollout_retrieval.gif" alt="Rollout retrieval — LeWM models">
+    <figcaption>LeWM: baseline (no square), episode square (collapsed), LeWM + IDM episode square (recovered).</figcaption>
+  </figure>
+  <figure>
+    <img src="figures/rollout_retrieval_hjepa.gif" alt="Rollout retrieval — H-JEPA models">
+    <figcaption>H-JEPA level-1 representations under the same conditions.</figcaption>
+  </figure>
+
+  <footer>
+    Hetansh Shah, Henley Smith &nbsp;·&nbsp; University of Massachusetts Amherst
+    &nbsp;·&nbsp; <a href="https://github.com/Hetens/AdversarialFeaturesJEPA">GitHub</a>
+  </footer>
+
+</main>
+</body>
+</html>
