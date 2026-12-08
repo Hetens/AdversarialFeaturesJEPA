@@ -277,6 +277,86 @@
     geometry without disrupting temporal continuity.
   </div>
 
+  <!-- Action square -->
+  <h2>Stress Test: A Second Square That Leaks the Action</h2>
+  <p>The inverse-dynamics loss works because the episode square says nothing about the action:
+     to infer the action from two consecutive embeddings, the encoder has to keep the arm and cube.
+     So what happens if a visible feature <em>does</em> reveal the action? We keep the episode square
+     in the top-left corner and add a second 5×5 square in the top-right whose color is the mean
+     x, y, z of the arm's last 5 actions, read as R, G, B (each in [−1, 1] mapped to 0–255; gray at the
+     start of an episode).</p>
+
+  <figure>
+    <img src="figures/action_square_frames.png" alt="Six frames with the episode square top-left and the action square top-right">
+    <figcaption>One validation clip, 5 env steps apart, as the models saw it in training. The episode
+      square (top-left) stays blue for the whole episode; the action square (top-right) changes color
+      as the arm changes direction.</figcaption>
+  </figure>
+
+  <table class="result-table">
+    <thead>
+      <tr>
+        <th>Model</th>
+        <th>Squares</th>
+        <th>Episode-sq. var. share ↓</th>
+        <th>Action-sq. var. share ↓</th>
+        <th>Cube R² ↑</th>
+        <th>Dataset plan% ↑</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>LeWM</td>
+        <td>episode</td>
+        <td class="bad">0.98</td>
+        <td>–</td>
+        <td class="bad">0.28</td>
+        <td class="bad">6%</td>
+      </tr>
+      <tr class="new">
+        <td>LeWM</td>
+        <td>episode + action</td>
+        <td class="bad">0.96</td>
+        <td>0.06</td>
+        <td class="bad">0.32</td>
+        <td class="bad">8%</td>
+      </tr>
+      <tr>
+        <td>LeWM + IDM</td>
+        <td>episode</td>
+        <td class="good">0.00</td>
+        <td>–</td>
+        <td class="good">0.99</td>
+        <td class="good">60%</td>
+      </tr>
+      <tr class="new">
+        <td>LeWM + IDM</td>
+        <td>episode + action</td>
+        <td class="good">0.02</td>
+        <td class="bad">0.73</td>
+        <td>0.89</td>
+        <td class="bad">21%</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="card">
+    <strong>Key finding.</strong> Without IDM the model collapses onto the episode square exactly as before
+    and mostly ignores the action square (6% of variance, 8% planning). With IDM the episode square is
+    still pushed out (2% of variance), but the encoder now reads the action straight off the new square:
+    73% of the embedding variance is the action-square color (its RGB is decodable with R² = 0.995), and
+    the final CLS token attends to that patch 8× more than uniform (0.120 vs. 0.015). The cube survives
+    reasonably well (R² 0.89), yet planning falls from 60% to 21%.
+    <br><br>
+    The inverse model no longer needs the arm and cube: the action is written in the corner. A likely reason
+    planning suffers: most of the embedding is now the action square, so the planner's distance to the goal
+    is dominated by matching the goal frame's recent action rather than its scene. IDM removes slow features that carry no
+    action information, but a visible feature that leaks the action is a shortcut for IDM itself.
+  </div>
+  <p style="font-size: 0.88rem; color: var(--muted);">Single training seed per model, 10 epochs.
+    Variance shares and probes as in the Results section, on held-out validation episodes; planning on the
+    same 100 dataset-goal tasks.</p>
+
   <!-- GIFs -->
   <h2>Predicted vs. Ground Truth Rollouts (what the model imagines)</h2>
   <figure>
