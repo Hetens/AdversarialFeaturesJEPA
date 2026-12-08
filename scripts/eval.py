@@ -208,6 +208,12 @@ def main():
     # Own generator, so every square mode sees the same sequence of tasks.
     tagger = SquareTagger(square_mode, train_cfg["square_size"], np.random.default_rng(args.seed + 1), frameskip)
 
+    # Run the encoder and predictor once before the env loads its OpenGL library. On Unity GPU
+    # nodes, torch initializing its GPU kernels after OSMesa is loaded segfaults (exit 139).
+    with torch.no_grad():
+        lewm.rollout(lewm.encode(torch.zeros(1, 1, 3, cfg["img_size"], cfg["img_size"], device=device)),
+                     torch.zeros(1, 1, block_dim, device=device))
+
     env = ogbench.make_env_and_datasets(train_cfg["dataset"], env_only=True)
     bounds = env.unwrapped._target_sampling_bounds
     planner = CEM(num_samples=args.samples, topk=args.topk, iters=args.iters)
