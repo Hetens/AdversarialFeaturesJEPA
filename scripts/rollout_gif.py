@@ -1,6 +1,7 @@
 """GIF: what each world model predicts over a few steps, next to what actually happened.
 
-    python scripts/rollout_gif.py --runs-dir runs/unity --out docs/figures
+    python scripts/rollout_gif.py --runs-dir runs/unity --out docs/figures               # LeWM models
+    python scripts/rollout_gif.py --set hjepa --runs-dir runs/unity --out docs/figures   # H-JEPA models
 
 The models predict embeddings, not pixels (there is no decoder). To show a prediction,
 we retrieve the validation frame whose embedding is nearest to it:
@@ -16,6 +17,10 @@ Every frame carries a square stamped the way that model saw it in training (one 
 episode, none for the no-square model). The left column is the real clip. A good world
 model retrieves a frame with the arm and cube where the real ones are; a model whose
 embedding encodes only the square retrieves a frame with a similar square color instead.
+
+H-JEPA level 2 predicts in its own space E2(z), one step per ``stride2`` level-1 steps
+(10 env steps), driven by macro-actions pooled from the true actions; its bank is encoded
+with E2 too, and its column only changes on the level-2 steps.
 """
 
 from __future__ import annotations
@@ -37,17 +42,26 @@ from lewm.hjepa import build_model  # noqa: E402
 from scripts.analyze import CUBE_XYZ  # noqa: E402
 from scripts.train import load_split, pick_device  # noqa: E402
 
-# Columns after the real clip: (title, run folder)
-MODELS = [
-    ("LeWM, no square", "baseline_s0"),
-    ("LeWM, episode square", "episode_s0"),
-    ("LeWM + IDM, episode square", "idm_episode_s0"),
-]
+# Columns after the real clip: (title, run folder, embedding level)
+MODEL_SETS = {
+    "lewm": [
+        ("LeWM, no square", "baseline_s0", 1),
+        ("LeWM, episode square", "episode_s0", 1),
+        ("LeWM + IDM, episode square", "idm_episode_s0", 1),
+    ],
+    "hjepa": [
+        ("H-JEPA L1, no square", "hjepa_baseline_s0", 1),
+        ("H-JEPA L1, episode square", "hjepa_episode_s0", 1),
+        ("H-JEPA+IDM L1, episode sq.", "hjepa_idm_episode_s0", 1),
+        ("H-JEPA+IDM L2, episode sq.", "hjepa_idm_episode_s0", 2),
+    ],
+}
 SCALE = 4  # 64 px frames drawn at 256 px
 
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--set", choices=sorted(MODEL_SETS), default="lewm", help="which models to show")
     p.add_argument("--runs-dir", default="runs/unity")
     p.add_argument("--out", default="docs/figures")
     p.add_argument("--checkpoint-name", default="epoch_009.pt")
@@ -87,6 +101,7 @@ def main():
     rng = np.random.default_rng(args.seed)
     device = pick_device(args.device)
     runs = Path(args.runs_dir)
+    MODELS = MODEL_SETS[args.set]
     cfg0 = json.loads((runs / MODELS[0][1] / "config.json").read_text())
     dataset, size, fs = cfg0["train"]["dataset"], cfg0["train"]["square_size"], cfg0["model"]["frameskip"]
 
@@ -102,13 +117,14 @@ def main():
     panels = {(c, k): [obs[s + k * fs]] for c, s in enumerate(clips) for k in range(L + 1)}
     bank_all = np.arange(0, len(obs), args.bank_stride)
 
-    for title, run in MODELS:
+    for title, run, level in MODELS:
         ckpt = torch.load(runs / run / args.checkpoint_name, map_location="cpu", weights_only=False)
         cfg, run_cfg = ckpt["config"]["model"], ckpt["config"]
         model = build_model(cfg)
         model.load_state_dict(ckpt["model"])
         model.to(device).eval()
         lewm = model.level1 if cfg.get("model") == "hjepa" else model
+        stride = model.stride2 if level == 2 else 1  # level-1 steps per prediction
         with_square = run_cfg["train"]["square_mode"] != "baseline"
 
         def stamp(frames: np.ndarray, idx: np.ndarray) -> np.ndarray:
@@ -117,8 +133,19 @@ def main():
 
         @torch.no_grad()
         def encode(frames: np.ndarray) -> torch.Tensor:  # (n, H, W, 3) -> (n, D)
-            return torch.cat([lewm.encode(preprocess_frames(frames[i : i + 512], cfg["img_size"])[:, None]
-                                          .to(device))[:, 0].float().cpu() for i in range(0, len(frames), 512)])
+            out = []
+            for i in range(0, len(frames), 512):
+                z = lewm.encode(preprocess_frames(frames[i : i + 512], cfg["img_size"])[:, None].to(device))
+                out.append((model.encode2(z) if level == 2 else z)[:, 0].float().cpu())
+            return torch.cat(out)
+
+        @torch.no_grad()
+        def rollout(z0: torch.Tensor, acts: torch.Tensor) -> torch.Tensor:  # (1, D), (1, L, fs*A) -> (L/stride+1, D)
+            if level == 1:
+                return lewm.rollout(z0[:, None].to(device), acts)[0].float().cpu()
+            a1 = lewm.encode_actions(acts)                                    # (1, L, D)
+            macros = model.macro_encoder(a1.view(1, L // stride, stride, -1))  # pooled per level-2 step
+            return model.rollout2(z0[:, None].to(device), macros)[0].float().cpu()
 
         mean = np.tile(run_cfg["action_mean"], fs)
         std = np.tile(run_cfg["action_std"], fs)
@@ -128,18 +155,19 @@ def main():
             z0 = encode(stamp(obs[[s]], np.array([s])))                  # (1, D)
             raw = data["actions"][s : s + L * fs].reshape(1, L, -1)
             acts = torch.from_numpy(((raw - mean) / std).astype(np.float32)).to(device)
-            with torch.no_grad():
-                pred = lewm.rollout(z0[:, None].to(device), acts)[0].float().cpu()  # (L+1, D)
-            true = encode(stamp(obs[s + fs * np.arange(L + 1)], s + fs * np.arange(L + 1)))
-            nearest = torch.cdist(pred, bank_z).argmin(1).numpy()        # (L+1,)
+            pred = rollout(z0, acts)                                     # (L/stride + 1, D)
+            when = s + fs * stride * np.arange(len(pred))                # env index of each prediction
+            true = encode(stamp(obs[when], when))
+            nearest = torch.cdist(pred, bank_z).argmin(1).numpy()
             err = (pred - true).norm(dim=1) / (true[1:] - true[:-1]).norm(dim=1).mean()
-            for k in range(L + 1):
-                panels[(c, k)].append(stamp(obs[[bank[nearest[k]]]], bank[[nearest[k]]])[0])
+            for k in range(L + 1):  # a level-2 column holds its last prediction between level-2 steps
+                j = bank[nearest[k // stride]]
+                panels[(c, k)].append(stamp(obs[[j]], np.array([j]))[0])
             print(f"{title:28s} clip {c}: prediction error / mean step size by step {np.round(err.numpy(), 2)}")
 
     # Stamp the real clip like the episode-square models saw it (the no-square model saw it clean).
     font = ImageFont.load_default(size=17) if hasattr(ImageFont, "load_default") else None
-    titles = ["Real (dataset)"] + [t for t, _ in MODELS]
+    titles = ["Real (dataset)"] + [t for t, _, _ in MODELS]
     gif = []
     for k in range(L + 1):
         rows = []
@@ -167,10 +195,11 @@ def main():
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    gif[0].save(out / "rollout_retrieval.gif", save_all=True, append_images=gif[1:] + [gif[-1]] * 2,
+    name = "rollout_retrieval" if args.set == "lewm" else f"rollout_retrieval_{args.set}"
+    gif[0].save(out / f"{name}.gif", save_all=True, append_images=gif[1:] + [gif[-1]] * 2,
                 duration=700, loop=0)
-    gif[-1].save(out / "rollout_retrieval_last.png")
-    print(f"-> {out / 'rollout_retrieval.gif'}")
+    gif[-1].save(out / f"{name}_last.png")
+    print(f"-> {out / name}.gif")
 
 
 if __name__ == "__main__":
