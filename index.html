@@ -281,11 +281,16 @@
   <h2>Predicted vs. Ground Truth Rollouts (what the model imagines)</h2>
   <figure>
     <img src="figures/rollout_retrieval.gif" alt="Rollout retrieval — LeWM models">
-    <figcaption>LeWM: baseline (no square), episode square (collapsed), LeWM + IDM episode square (recovered).</figcaption>
+    <figcaption>LeWM rolled forward 8 steps (40 env steps) from one encoded frame under the clip's true actions.
+      The models predict embeddings, not pixels, so each tile is the validation frame (from another episode)
+      nearest the prediction. Without a square the rollout tracks the arm and cube; with the episode square it
+      retrieves frames by square color and loses the scene; adding IDM restores tracking.</figcaption>
   </figure>
   <figure>
     <img src="figures/rollout_retrieval_hjepa.gif" alt="Rollout retrieval — H-JEPA models">
-    <figcaption>H-JEPA level-1 representations under the same conditions.</figcaption>
+    <figcaption>H-JEPA, same clips. Level 1 with the episode square drifts away from every real embedding
+      (error grows every step, to 77× in clip A). With IDM both levels track the clip; level 2 predicts one
+      step per 10 env steps, so its tile is held in between.</figcaption>
   </figure>
 
   <footer>
